@@ -42,7 +42,11 @@ def create_app(settings=None, provider_factory=None, embedder=None) -> FastAPI:
         app.state.client = httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT)
         factory = provider_factory or _default_providers
         app.state.providers = factory(s, app.state.client)
-        app.state.router = None   # installed in Task 8
+        from prism.embeddings import Embedder
+        from prism.routing import Router
+        emb = embedder or Embedder()
+        app.state.embedder = emb
+        app.state.router = Router(emb)
         app.state.cache = None    # installed in Task 9
         yield
         await app.state.client.aclose()

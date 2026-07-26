@@ -129,3 +129,14 @@ async def test_non_string_model_400(client):
                           json={"model": ["fast"], "messages": [{"role": "user", "content": "x"}]},
                           headers=auth_headers(RESEARCH))
     assert r.status_code == 400
+
+
+async def test_auto_routes_and_logs_reason(client, pool):
+    r = await client.post("/v1/chat/completions",
+                          json=chat_body(model="auto",
+                                         content="Prove that the square root of 2 is irrational."),
+                          headers=auth_headers(RESEARCH))
+    assert r.status_code == 200
+    assert r.headers["x-prism-provider"] == "alpha/alpha-large"   # smart tier
+    reason = await pool.fetchval("SELECT route_reason FROM request_logs WHERE status='ok'")
+    assert reason and "tier=smart" in reason

@@ -49,12 +49,18 @@ def fakes():
     return {"alpha": FakeProvider("alpha"), "beta": FakeProvider("beta")}
 
 
+@pytest.fixture(scope="session")
+def embedder():
+    from prism.embeddings import Embedder
+    return Embedder()
+
+
 @pytest.fixture
-async def client(settings, pool, redis_client, fakes):
+async def client(settings, pool, redis_client, fakes, embedder):
     """Gateway wired to fake providers; pool/redis fixtures guarantee clean state."""
     from prism.main import create_app
 
-    app = create_app(settings=settings, provider_factory=lambda s, c: fakes)
+    app = create_app(settings=settings, provider_factory=lambda s, c: fakes, embedder=embedder)
     async with LifespanManager(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://gw") as c:
