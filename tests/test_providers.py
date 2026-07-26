@@ -1,7 +1,8 @@
 import pytest
+import httpx
 
-from prism.config import RetryCfg
-from prism.providers import ChainResult, FakeProvider, UpstreamError, call_chain, open_stream
+from prism.config import ProviderCfg, RetryCfg
+from prism.providers import ChainResult, FakeProvider, UpstreamError, OpenAIHTTPProvider, call_chain, open_stream
 
 FAST_RETRY = RetryCfg(max_attempts=3, initial_backoff_ms=1, backoff_multiplier=2)
 
@@ -55,3 +56,12 @@ async def test_open_stream_fails_over_before_first_byte():
     assert meta.fallback is True
     lines = [line async for line in gen]
     assert lines[-1] == "data: [DONE]"
+
+
+async def test_http_stream_transport_error_becomes_upstream_error():
+    client = httpx.AsyncClient(timeout=httpx.Timeout(1.0, connect=0.2))
+    prov = OpenAIHTTPProvider(ProviderCfg("dead", "http://127.0.0.1:9/v1", "k"), client)
+    with pytest.raises(UpstreamError):
+        async for _ in prov.stream("dead-small", {"messages": [{"role": "user", "content": "x"}]}):
+            break
+    await client.aclose()

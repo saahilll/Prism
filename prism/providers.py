@@ -64,6 +64,8 @@ class OpenAIHTTPProvider:
                         yield line
         except httpx.TimeoutException:
             raise UpstreamError(self.name, None, "timeout")
+        except httpx.HTTPError as e:
+            raise UpstreamError(self.name, None, str(e))
 
 
 def _fake_chunk(model, delta, finish=None, usage=None):
