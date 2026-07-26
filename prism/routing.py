@@ -40,7 +40,7 @@ FAST_ANCHORS = [
 SMART_ANCHORS = [
     "Show that the harmonic series diverges.",
     "Roughly how much water does a city of a million people use daily? Walk through your assumptions.",
-    "Sketch an approach for splitting a billing service out of a monolith without downtime, including how you'd back out safely.",
+    "Outline a disaster-recovery strategy for a regional datacenter outage, covering the data-loss trade-offs you would accept.",
     "A queue's consumers slow to a crawl every night at 2am; outline how you'd narrow down the culprit.",
     "Weigh optimistic vs pessimistic locking for an inventory system and pick one.",
     "Sketch a caching layer for a search index, weighing eviction policies against each other.",
@@ -48,9 +48,9 @@ SMART_ANCHORS = [
     "A background job's memory footprint keeps climbing over a week of uptime; walk through how you'd find the leak.",
     "Argue for or against strong consistency in a shopping cart service, considering the failure modes.",
     "A directed graph might contain a cycle; give an algorithm to detect one and argue why it always terminates.",
-    "What tail-latency risks come from sharing a connection pool across unrelated workloads? Give a few concrete mechanisms.",
+    "Under what circumstances can adding more servers make a system slower overall? Explain the underlying dynamics.",
     "Decide between REST and gRPC for internal service calls on a payments team, and justify the call.",
-    "A nightly batch job that used to finish in 20 minutes now takes 4 hours; hypothesize what changed and how you'd confirm it.",
+    "Memory usage on a worker fleet creeps up over days until restarts are needed; walk through how you would investigate.",
     "Justify a retry-with-backoff strategy for a flaky third-party API versus failing fast.",
     "Debug why a feature flag rollout caused error rates to climb only for logged-out users; reason through the likely triggers.",
 ]
