@@ -47,6 +47,15 @@ async def test_chain_exhausted_raises():
                          {"messages": [{"role": "user", "content": "x"}]}, FAST_RETRY)
 
 
+async def test_timeout_skips_to_next_provider():
+    alpha = FakeProvider("alpha", script=["timeout"])
+    beta = FakeProvider("beta")
+    resp, meta = await call_chain(["alpha-small", "beta-small"],
+                                  providers(alpha=alpha, beta=beta),
+                                  {"messages": [{"role": "user", "content": "x"}]}, FAST_RETRY)
+    assert meta.fallback is True and len(alpha.calls) == 1
+
+
 async def test_open_stream_fails_over_before_first_byte():
     alpha, beta = FakeProvider("alpha", script=["503"]), FakeProvider("beta")
     first, gen, meta = await open_stream(["alpha-small", "beta-small"],

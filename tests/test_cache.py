@@ -50,6 +50,15 @@ async def test_hit_logged_and_counted(client, pool):
         "SELECT cache_hits FROM usage_monthly WHERE virtual_key=$1", SEARCH) == 1
 
 
+async def test_cache_hit_records_served_tokens(client, pool):
+    await ask(client, "What is a dead letter queue?")
+    await ask(client, "What is a dead letter queue?")
+    row = await pool.fetchrow(
+        "SELECT prompt_tokens, completion_tokens, cost_usd FROM request_logs WHERE status='cache_hit'")
+    assert row["prompt_tokens"] > 0 and row["completion_tokens"] > 0
+    assert row["cost_usd"] == 0
+
+
 async def test_streaming_hit_replays_as_sse(client):
     await ask(client, "Explain how server-sent events work.")
     lines = []

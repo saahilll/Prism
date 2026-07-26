@@ -20,7 +20,7 @@ class UpstreamError(Exception):
 
     @property
     def skip_provider(self) -> bool:
-        return self.status in (429, 503)
+        return self.status in (429, 503) or self.status is None
 
 
 @dataclass

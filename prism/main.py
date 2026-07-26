@@ -132,10 +132,13 @@ def create_app(settings=None, provider_factory=None, embedder=None) -> FastAPI:
                     state.pool, virtual_key, effective_alias, embedding,
                     tenant.cache_similarity_threshold)
             if cached is not None:
+                cache_usage = cached["response_json"].get("usage") or {}
                 await record_request(
                     state.pool, request_id=request_id, virtual_key=virtual_key,
                     requested_model=requested_model, resolved_provider=None,
                     resolved_model=None, status="cache_hit", cache="hit",
+                    prompt_tokens=int(cache_usage.get("prompt_tokens", 0)),
+                    completion_tokens=int(cache_usage.get("completion_tokens", 0)),
                     route_reason=route_reason, latency_ms=elapsed_ms())
                 headers = {"x-prism-provider": cached["provider_model"],
                            "x-prism-cache": "hit", "x-prism-fallback": "false",
