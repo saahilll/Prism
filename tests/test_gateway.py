@@ -113,3 +113,19 @@ async def test_usage_reconciles_with_headers(client, pool):
         "SELECT * FROM usage_monthly WHERE virtual_key=$1", RESEARCH)
     assert row["requests"] == 5
     assert row["cost_usd"] == sum(costs)
+
+
+async def test_non_dict_body_400_and_logged(client, pool):
+    r = await client.post("/v1/chat/completions", json=["not", "a", "dict"],
+                          headers=auth_headers(RESEARCH))
+    assert r.status_code == 400
+    assert r.json()["error"]["type"] == "invalid_request_error"
+    assert await pool.fetchval(
+        "SELECT count(*) FROM request_logs WHERE status='rejected_malformed'") == 1
+
+
+async def test_non_string_model_400(client):
+    r = await client.post("/v1/chat/completions",
+                          json={"model": ["fast"], "messages": [{"role": "user", "content": "x"}]},
+                          headers=auth_headers(RESEARCH))
+    assert r.status_code == 400

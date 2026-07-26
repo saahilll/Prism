@@ -81,7 +81,13 @@ def create_app(settings=None, provider_factory=None, embedder=None) -> FastAPI:
                 body = await request.json()
             except Exception:
                 raise errors.invalid_request("Request body is not valid JSON")
-            requested_model = body.get("model")
+
+            if not isinstance(body, dict):
+                raise errors.invalid_request("Request body must be a JSON object")
+            model_value = body.get("model")
+            if not isinstance(model_value, str) or not model_value:
+                raise errors.invalid_request("'model' must be a non-empty string")
+            requested_model = model_value
             messages = body.get("messages")
             if not isinstance(messages, list) or not messages:
                 raise errors.invalid_request("'messages' must be a non-empty list")
