@@ -17,6 +17,7 @@
 <h2>Recent requests</h2><table id="logs"></table>
 <script>
 const $ = id => document.getElementById(id);
+const esc = v => String(v).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function save() { localStorage.token = $("tok").value; refresh(); }
 async function get(path) {
   const r = await fetch(path, { headers: { "X-Admin-Token": localStorage.token || "" } });
@@ -31,19 +32,19 @@ async function refresh() {
     const u = await get("/admin/usage");
     $("usage").innerHTML = row(["key", "requests", "prompt tok", "completion tok",
                                 "cost USD", "cache hits"], "th") +
-      u.keys.map(k => row([k.key, k.requests, k.prompt_tokens, k.completion_tokens,
-                           k.cost_usd.toFixed(8), k.cache_hits])).join("");
+      u.keys.map(k => row([esc(k.key), esc(k.requests), esc(k.prompt_tokens), esc(k.completion_tokens),
+                           esc(k.cost_usd.toFixed(8)), esc(k.cache_hits)])).join("");
     const c = await get("/admin/cache/stats");
     $("cache").textContent =
       `hits ${c.hits} · misses ${c.misses} · hit rate ${(c.hit_rate * 100).toFixed(1)}%`;
     const l = await get("/admin/logs?limit=20");
     $("logs").innerHTML = row(["time", "key", "model", "provider", "status", "cache",
                                "fallback", "cost", "ms", "route reason"], "th") +
-      l.logs.map(x => row([x.created_at.slice(0, 19), x.virtual_key, x.requested_model,
-                           x.resolved_provider ?? "—",
-                           `<span class="${x.status === 'ok' || x.status === 'cache_hit' ? 'ok' : 'bad'}">${x.status}</span>`,
-                           x.cache ?? "—", x.fallback, x.cost_usd.toFixed(8),
-                           x.latency_ms ?? "—", x.route_reason ?? "—"])).join("");
+      l.logs.map(x => row([esc(x.created_at.slice(0, 19)), esc(x.virtual_key), esc(x.requested_model),
+                           esc(x.resolved_provider ?? "—"),
+                           `<span class="${x.status === 'ok' || x.status === 'cache_hit' ? 'ok' : 'bad'}">${esc(x.status)}</span>`,
+                           esc(x.cache ?? "—"), esc(x.fallback), esc(x.cost_usd.toFixed(8)),
+                           esc(x.latency_ms ?? "—"), esc(x.route_reason ?? "—")])).join("");
     $("status").textContent = "connected";
   } catch (e) { $("status").textContent = "error: " + e.message; }
 }

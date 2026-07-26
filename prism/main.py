@@ -137,8 +137,8 @@ def create_app(settings=None, provider_factory=None, embedder=None) -> FastAPI:
                     state.pool, request_id=request_id, virtual_key=virtual_key,
                     requested_model=requested_model, resolved_provider=None,
                     resolved_model=None, status="cache_hit", cache="hit",
-                    prompt_tokens=int(cache_usage.get("prompt_tokens", 0)),
-                    completion_tokens=int(cache_usage.get("completion_tokens", 0)),
+                    prompt_tokens=int(cache_usage.get("prompt_tokens") or 0),
+                    completion_tokens=int(cache_usage.get("completion_tokens") or 0),
                     route_reason=route_reason, latency_ms=elapsed_ms())
                 headers = {"x-prism-provider": cached["provider_model"],
                            "x-prism-cache": "hit", "x-prism-fallback": "false",
@@ -162,7 +162,7 @@ def create_app(settings=None, provider_factory=None, embedder=None) -> FastAPI:
             upstream_ms = int((time.monotonic() - upstream_t0) * 1000)
 
             usage = resp.get("usage") or {}
-            pt, ct = int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
+            pt, ct = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
             cost = compute_cost(meta.model, pt, ct, s.pricing)
             await state.admission.record_spend(virtual_key, cost)
             provider_model = f"{meta.provider_name}/{meta.model}"

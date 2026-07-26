@@ -131,6 +131,21 @@ async def test_non_string_model_400(client):
     assert r.status_code == 400
 
 
+async def test_null_usage_fields_tolerated(client, fakes):
+    orig = fakes["alpha"].complete
+
+    async def null_usage_complete(model, body):
+        resp = await orig(model, body)
+        resp["usage"] = {"prompt_tokens": None, "completion_tokens": None, "total_tokens": None}
+        return resp
+
+    fakes["alpha"].complete = null_usage_complete
+    r = await client.post("/v1/chat/completions", json=chat_body(),
+                          headers=auth_headers(RESEARCH))
+    assert r.status_code == 200
+    assert r.headers["x-prism-cost-usd"] == "0"
+
+
 async def test_auto_routes_and_logs_reason(client, pool):
     r = await client.post("/v1/chat/completions",
                           json=chat_body(model="auto",

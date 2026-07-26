@@ -59,8 +59,8 @@ async def stream_response(state, tenant, body, chain, get_provider, request_id,
 
     async def record():
         usage = tally["usage"] or {}
-        pt = int(usage.get("prompt_tokens", 0))
-        ct = int(usage.get("completion_tokens", 0))
+        pt = int(usage.get("prompt_tokens") or 0)
+        ct = int(usage.get("completion_tokens") or 0)
         cost = compute_cost(meta.model, pt, ct, s.pricing)
         await state.admission.record_spend(tenant.virtual_key, cost)
         provider_model = f"{meta.provider_name}/{meta.model}"

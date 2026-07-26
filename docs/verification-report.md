@@ -85,8 +85,8 @@ Verbatim output:
 ```
 
 **Re-run after both fixes; exit code: 0, unchanged from the pre-fix baseline**
-(neither fix changes response headers or bodies — Fix 1 only changes what's
-logged to `request_logs` on a cache hit, Fix 2 only changes retry/skip
+(neither fix changes response headers or bodies — Fix 2 only changes what's
+logged to `request_logs` on a cache hit, Fix 1 only changes retry/skip
 policy on provider errors). 17/17 PASS, 1 WARN (pair B paraphrase missed the cache — acceptable
 per the brief since pair A hit; consistent with the Task 9 calibration below).
 
@@ -144,7 +144,7 @@ in `request_logs`, so `/admin/usage` undercounted tokens relative to what
 `load_test.py` sums from response bodies (which naturally includes every
 cache hit's replayed `usage`), and the two totals diverged by exactly the
 reused tokens from cache hits — permanently, for any tenant/threshold
-combination where hits occur. Fix 1 (`prism/main.py`: the `cache_hit`
+combination where hits occur. Fix 2 (`prism/main.py`: the `cache_hit`
 `record_request` call now passes `prompt_tokens`/`completion_tokens` read
 from the cached response's own `usage` field, cost held at `$0`) closes that
 gap: tokens served are now metered even when the provider wasn't actually
@@ -258,7 +258,7 @@ Matches expectation exactly: `x-prism-provider: beta/beta-small`,
 
 ### slow → fixed: skips to fallback after one timeout, ~10s not ~30s
 
-**Fix 2 applied and re-verified.** `UpstreamError.skip_provider`
+**Fix 1 applied and re-verified.** `UpstreamError.skip_provider`
 (`prism/providers.py`) now treats a timeout (`status is None`) the same as
 down/429: one attempt against the timed-out provider, then straight to the
 next provider in the chain — no same-provider retries. This is a deliberate
@@ -359,9 +359,9 @@ top of upstream provider latency, measured across the 10 non-cache-hit
 requests (real upstream calls) logged during this verification session. In
 the same ballpark as the previous run's ~27ms; the difference is sampling
 noise from a smaller, different request mix, not a regression from either
-fix (neither fix touches the request-logging or admission hot path — Fix 1
+fix (neither fix touches the request-logging or admission hot path — Fix 2
 only changes what gets logged on the cache-hit path, which has no
-upstream_ms and is excluded from this query; Fix 2 only changes retry/skip
+upstream_ms and is excluded from this query; Fix 1 only changes retry/skip
 policy, not per-request overhead).
 
 ---
@@ -385,16 +385,16 @@ no longer limitations:**
 
 - ~~A slow-but-responding primary provider was retried on the *same*
   provider up to `retry.max_attempts` times before failover (≈30s).~~ Fixed
-  by Fix 2 (`prism/providers.py`: timeout now `skip_provider`s like
+  by Fix 1 (`prism/providers.py`: timeout now `skip_provider`s like
   down/429) — re-verified above at ~10s.
 - ~~`load_test.py`'s client-side token sum didn't reconcile against
   `/admin/usage` when cache hits occurred, because cache-hit rows were
-  logged with 0 tokens.~~ Fixed by Fix 1 (`prism/main.py`: cache-hit rows now
+  logged with 0 tokens.~~ Fixed by Fix 2 (`prism/main.py`: cache-hit rows now
   log the served tokens from the cached response's `usage`, at `$0` cost) —
   re-verified above with an exact match on requests, tokens, and cost.
 - The budget-demo tenant's tiny budget margin issue (mock's randomized
   completion length occasionally left a short first prompt's cost under
   budget, needing a third call to see the 402) was resolved for this
-  verification run by using a longer canonical prompt, per Fix 3's
-  instructions — no code or seed-data change; the underlying budget
+  verification run by using a longer canonical prompt, per the budget-drill
+  note above — no code or seed-data change; the underlying budget
   enforcement was already correct and remains exact and safe.

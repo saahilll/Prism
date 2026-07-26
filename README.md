@@ -254,8 +254,9 @@ gateway.
 
 #### Timeout & failover policy
 
-Every upstream call uses `httpx.Timeout(read=10.0, connect=3.0)`
-(`prism/main.py`). `prism/providers.py` distinguishes two upstream failure
+Every upstream call uses `httpx.Timeout(10.0, connect=3.0)` (`prism/main.py`)
+— 10s default for read/write/pool, 3s connect. `prism/providers.py`
+distinguishes two upstream failure
 modes:
 
 - **Skip immediately** (`skip_provider`): `429`, `503`, or a timeout
@@ -327,13 +328,17 @@ places, from **provider-reported `usage` only** — never client-declared
 token counts. Budget windows are calendar months, reset-on-read (no
 proration). Redis holds the live per-tenant/per-month spend counter for fast
 admission checks; on startup, `Admission.rebuild` reconstructs it from
-Postgres's `usage_monthly` table, so a Redis restart (or a fresh
-`docker compose up`) never resets a tenant's spend to zero mid-month.
+Postgres's `usage_monthly` table, so a gateway restart (or a fresh
+`docker compose up`) always brings Redis spend counters back in sync with
+Postgres, even after a Redis restart — the rebuild runs once, at gateway
+startup, not on every Redis reconnect. If Redis alone restarts while the
+gateway keeps running, budget enforcement runs against empty counters until
+the gateway itself is restarted (see [Known limitations](#known-limitations)).
 
 ## Testing & verification
 
 ```bash
-.venv/bin/pytest -q                                  # 52 tests, unit + integration
+.venv/bin/pytest -q                                  # 53 tests, unit + integration
 .venv/bin/python -m prism.eval_routing                # routing accuracy vs data/routing_eval.jsonl
 .venv/bin/python scripts/smoke_test.py --url http://localhost:8080 --key prism-sk-search-1a2b3c
 .venv/bin/python scripts/load_test.py --url http://localhost:8080 --key prism-sk-free-7g8h9i \
@@ -361,6 +366,11 @@ latency) are in **[`docs/verification-report.md`](docs/verification-report.md)**
   secret, not per-admin auth.
 - **Console is intentionally unpolished** — tables and numbers, no UI
   investment; per the problem statement, UI polish isn't graded.
+- **Redis spend counters aren't rebuilt on a bare Redis restart.**
+  `Admission.rebuild` only runs at gateway startup. If Redis restarts (or is
+  flushed) while the gateway process keeps running, its per-tenant spend
+  counters come back at zero and budget enforcement runs against empty
+  counters until the gateway itself is restarted.
 
 ## Repo map
 
@@ -379,8 +389,8 @@ This submission:
 - `prism/` — the gateway (`main.py`, `admission.py`, `cache.py`, `config.py`,
   `db.py`, `embeddings.py`, `errors.py`, `eval_routing.py`, `metering.py`,
   `providers.py`, `routing.py`, `streaming.py`, `admin.py` + `console/`).
-- `tests/` — 52 pytest tests across config, db, admission, providers,
-  streaming, cache, routing, admin.
+- `tests/` — 53 pytest tests across config, metering, db, admission,
+  providers, gateway, streaming, cache, routing, admin.
 - `docker-compose.yml` — Postgres (pgvector) + Redis.
 - `docs/verification-report.md` — live verification run (this branch).
 - `docs/superpowers/` — internal spec/plan working notes from the build
