@@ -63,3 +63,12 @@ async def test_streaming_hit_replays_as_sse(client):
                 lines.append(line)
     assert headers["x-prism-cache"] == "hit"
     assert lines[-1] == "data: [DONE]"
+
+
+async def test_store_tolerates_malformed_choices(pool, embedder):
+    from prism.cache import SemanticCache
+    cache = SemanticCache(embedder)
+    emb = cache.embed_messages([{"role": "user", "content": "malformed choices probe"}])
+    await cache.store(pool, "prism-sk-search-1a2b3c", "fast",
+                      [{"role": "user", "content": "malformed choices probe"}],
+                      emb, {"choices": []}, "alpha/alpha-small")

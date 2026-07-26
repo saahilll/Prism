@@ -44,7 +44,8 @@ class SemanticCache:
 
     async def store(self, pool, virtual_key, alias, messages, embedding,
                     response_json, provider_model):
-        content = str(response_json["choices"][0]["message"].get("content", "")).lower()
+        choices = response_json.get("choices") or [{}]
+        content = str((choices[0].get("message") or {}).get("content", "")).lower()
         if any(m in content for m in _REFUSAL_MARKERS):
             return  # never serve a refusal from cache
         await pool.execute(
