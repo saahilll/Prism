@@ -2,6 +2,7 @@ import os
 
 import asyncpg
 import pytest
+import redis.asyncio as aioredis
 
 os.environ.setdefault("DATABASE_URL", "postgresql://postgres:prism@localhost:5432/prism_test")
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379/1")
@@ -27,3 +28,11 @@ async def pool(settings):
         await p.execute(f"TRUNCATE {t}")
     yield p
     await p.close()
+
+
+@pytest.fixture
+async def redis_client(settings):
+    r = aioredis.from_url(settings.redis_url, decode_responses=True)
+    await r.flushdb()
+    yield r
+    await r.aclose()
