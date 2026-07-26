@@ -1,0 +1,387 @@
+# Prism — Multi-Provider LLM Gateway
+
+Prism is an OpenAI-compatible LLM gateway: one endpoint in front of multiple
+providers, doing the boring, load-bearing things a client shouldn't have to —
+per-tenant auth, rate limiting, budget enforcement, model routing, failover,
+semantic response caching, and usage metering. Callers speak the OpenAI
+`chat/completions` shape and never see a provider credential or a provider
+model name; they see virtual keys and aliases (`fast`, `smart`, `auto`).
+
+This build targets two OpenAI-compatible mock providers (`alpha`, `beta`)
+supplied in `scripts/mock_provider.py`, backed by Postgres (+pgvector, for the
+semantic cache) and Redis (for atomic admission control).
+
+## Architecture
+
+```
+                          ┌─────────────┐        ┌─────────────┐
+                          │  Postgres   │        │    Redis    │
+                          │ (+pgvector) │        │             │
+                          │ tenants     │        │ rpm ZSETs   │
+                          │ request_logs│        │ spend/month │
+                          │ usage_monthly│       └──────┬──────┘
+                          │ cache_entries│              │
+                          └──────┬──────┘               │
+                                 │                       │
+ client                          │  reads/writes          │ atomic reserve
+   │  Authorization: Bearer <vkey>                        │ (Lua script)
+   ▼                             ▼                       ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                          prism gateway                          │
+│                                                                   │
+│  auth ──▶ admission (rpm + budget) ──▶ resolve alias/auto route  │
+│    │           │                              │                  │
+│  401 if      429 / 402                  classify (auto only)     │
+│  unknown key   on reject                      │                  │
+│                                                ▼                  │
+│                                   semantic cache lookup           │
+│                                    (per-key, per-alias)           │
+│                                     │              │              │
+│                                   hit            miss             │
+│                                     │              ▼              │
+│                                 replay      adapter: call chain   │
+│                                 (cost $0)   [primary, fallback…]  │
+│                                     │              │              │
+│                                     │        meter cost, log,     │
+│                                     │        store in cache       │
+│                                     ▼              ▼              │
+│                              OpenAI-shaped JSON / SSE stream       │
+└──────────────────────────────────┬──────────────────────────────┘
+                                    │
+                     ┌──────────────┴──────────────┐
+                     ▼                              ▼
+              alpha mock provider             beta mock provider
+              (localhost:9001)                (localhost:9002)
+```
+
+Request lifecycle inside the gateway (`prism/main.py`):
+
+1. **Auth** — `Authorization: Bearer <virtual-key>` looked up against tenants
+   seeded from `data/seed_keys.json`. Unknown/inactive key → `401`.
+2. **Validate** — body shape, `model`, non-empty `messages` → `400` on
+   malformed input; unknown model/alias → `404`; model not on the key's
+   allowlist → `403`.
+3. **Admission** — a single Redis Lua script atomically checks the
+   sliding-window rate limit and the monthly budget together (`429` /
+   `402` on reject; see [Atomic admission](#atomic-admission) below).
+4. **Route** — `fast`/`smart` resolve directly to a fallback chain from
+   `data/gateway_config.sample.json`; `auto` is classified first (see
+   [Routing](#routing-auto-tier)).
+5. **Cache** — a per-tenant semantic cache lookup, skipped entirely for
+   tenants with caching disabled (see [Cache scoping](#cache-scoping)).
+6. **Adapter** — on a miss, call the resolved chain with timeout + retry +
+   failover (see [Timeout & failover](#timeout--failover-policy)).
+7. **Meter & log** — cost computed from provider-reported `usage` and the
+   price table, written to `request_logs`/`usage_monthly`, Redis spend
+   counter incremented (see [Metering](#metering)).
+8. **Respond** — OpenAI-shaped JSON or SSE stream, with the `x-prism-*`
+   header contract on every response (including errors).
+
+## Quickstart
+
+```bash
+# 1. Infra: Postgres (pgvector) + Redis
+docker compose up -d
+
+# 2. Python env
+python3.11 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+# 3. Two mock providers (separate terminals, or background them)
+.venv/bin/python scripts/mock_provider.py --port 9001 --name alpha
+.venv/bin/python scripts/mock_provider.py --port 9002 --name beta
+
+# 4. The gateway — 8080 is the documented default; any free port works,
+#    pass --port if 8080 is taken on your machine
+.venv/bin/uvicorn prism.main:app --port 8080
+
+# 5. Smoke test (from a fresh terminal)
+.venv/bin/python scripts/smoke_test.py --url http://localhost:8080 \
+    --key prism-sk-search-1a2b3c --model fast
+```
+
+The gateway's startup (`lifespan` in `prism/main.py`) creates the schema,
+upserts tenants from `data/seed_keys.json`, and rebuilds Redis spend counters
+from Postgres — so a fresh `docker compose up -d` (or `down -v`) followed by
+a gateway restart always ends in a consistent, fully-seeded state. `GET
+/health` checks both Postgres and Redis connectivity.
+
+### Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_URL` | `postgresql://postgres:prism@localhost:5432/prism` | Postgres connection string |
+| `REDIS_URL` | `redis://localhost:6379/0` | Redis connection string |
+| `PRISM_ADMIN_TOKEN` | `prism-admin-demo` | Bearer-style token for `/admin/*` (`X-Admin-Token` header) |
+| `PRISM_DATA_DIR` | `data` | Directory holding `seed_keys.json`, `model_pricing.json` |
+| `PRISM_GATEWAY_CONFIG` | `data/gateway_config.sample.json` | Provider registry, aliases, fallback chains, retry policy |
+
+## Demo keys and flow
+
+Seeded from `data/seed_keys.json`:
+
+| Team | Virtual key | Budget/mo | RPM | Allowlist | Cache |
+|---|---|---|---|---|---|
+| search | `prism-sk-search-1a2b3c` | $50 | 60 | `fast` | on, threshold 0.92 |
+| research | `prism-sk-research-4d5e6f` | $500 | 300 | `fast`, `smart`, `auto` | off |
+| free-tier | `prism-sk-free-7g8h9i` | $5 | 10 | `fast` | on, threshold 0.85 |
+| budget-demo | `prism-sk-budget-demo-0j1k2l` | $0.00001 | 60 | `fast` | off |
+
+`budget-demo`'s budget is deliberately smaller than a single request's cost,
+so the very first call can exhaust it live.
+
+With the gateway + both mocks running on `http://localhost:8080`:
+
+```bash
+KEY=prism-sk-search-1a2b3c
+
+# Non-streaming — inspect the header contract
+curl -si http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"model":"fast","messages":[{"role":"user","content":"What is a message queue?"}]}' \
+  | grep -i x-prism
+
+# Streaming — tokens arrive one by one
+curl -N http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"model":"fast","stream":true,"messages":[{"role":"user","content":"What is a message queue?"}]}'
+
+# Paraphrase cache hit — repeat, then reword the same question
+curl -s http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"fast","messages":[{"role":"user","content":"What is a message queue?"}]}' >/dev/null
+curl -si http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"fast","messages":[{"role":"user","content":"Explain what a message queue is."}]}' \
+  | grep -i x-prism-cache
+
+# Auto routing — research key, one easy and one hard prompt
+RKEY=prism-sk-research-4d5e6f
+curl -s http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $RKEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"auto","messages":[{"role":"user","content":"What is the capital of France?"}]}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["model"])'   # -> alpha-small (fast)
+curl -s http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $RKEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"auto","messages":[{"role":"user","content":"Prove that the harmonic series diverges."}]}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["model"])'   # -> alpha-large (smart)
+
+# Rate-limit burst — free-tier key, 10 rpm
+.venv/bin/python scripts/load_test.py --url http://localhost:8080 \
+  --key prism-sk-free-7g8h9i --model fast --requests 30 --concurrency 10 --rpm-limit 10
+
+# Budget drill — first request exhausts it, second is rejected 402
+BKEY=prism-sk-budget-demo-0j1k2l
+for i in 1 2; do curl -s -o /dev/null -w "%{http_code}\n" \
+  http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $BKEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"fast","messages":[{"role":"user","content":"What is a message queue and when should I use one?"}]}'; done
+
+# Failover drill — take alpha down, same request now served by beta
+curl -s -X POST http://localhost:9001/admin/config -d '{"mode":"down"}'
+curl -si http://localhost:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"fast","messages":[{"role":"user","content":"failover drill"}]}' | grep -i x-prism
+curl -s -X POST http://localhost:9001/admin/config -d '{"mode":"ok"}'   # restore
+```
+
+Use the longer prompt ("What is a message queue and when should I use one?")
+for the budget drill — it deterministically pushes the first request's cost
+above `budget-demo`'s $0.00001 budget, so the sequence is always `200` then
+`402` on the second call.
+
+## API
+
+### Data plane
+
+`POST /v1/chat/completions` — OpenAI-compatible request/response body
+(`model`, `messages`, optional `stream`). `model` is `fast`, `smart`, `auto`,
+or a raw provider model name.
+
+Response headers (present on every response, including errors):
+
+| Header | Meaning |
+|---|---|
+| `x-prism-provider` | `<provider>/<model>` that served the request (absent on error) |
+| `x-prism-cache` | `hit` or `miss` |
+| `x-prism-fallback` | `true` only when a non-primary provider in the chain served it |
+| `x-prism-cost-usd` | computed cost; `0` for cache hits and errors; **omitted on streams** (cost isn't known until the stream closes) |
+
+Errors (`prism/errors.py`):
+
+| Case | Status | `type` |
+|---|---|---|
+| Missing/unknown/inactive virtual key | 401 | `authentication_error` |
+| Model not on the key's allowlist | 403 | `model_not_allowed` |
+| Unknown model or alias | 404 | `not_found_error` |
+| Malformed request body | 400 | `invalid_request_error` |
+| Rate limit exceeded | 429 | `rate_limit_exceeded` |
+| Monthly budget exhausted | 402 | `budget_exceeded` |
+| All providers in the chain failed | 502 | `upstream_error` |
+
+### Admin plane
+
+All routes require `X-Admin-Token: <PRISM_ADMIN_TOKEN>` (default
+`prism-admin-demo`), except `/console` and `/health`.
+
+| Route | Purpose |
+|---|---|
+| `GET /admin/usage?key=&from=&to=` | Requests/tokens/cost/cache-hits for one key (or all, if `key` omitted) over a date range; defaults to the current calendar month |
+| `GET /admin/logs?key=&limit=` | Recent request log rows, newest first |
+| `GET /admin/cache/stats` | Overall and per-key cache hit/miss counts and hit rate |
+| `GET /console` | Static ops console (usage, logs, cache stats) |
+| `GET /health` | Postgres + Redis connectivity check |
+
+## Design decisions
+
+#### Atomic admission
+
+`prism/admission.py` runs a **single Redis Lua script** that checks the
+sliding-window rate limit and the monthly budget in one atomic round trip —
+there is no read-then-write gap for a race to land in. The rate limit is a
+ZSET of request timestamps (not a fixed epoch-minute bucket), trimmed to the
+trailing 60s on every call, so a burst straddling a minute boundary still
+can't exceed the limit in any 60-second window. If the request is admitted on
+rate but rejected on budget, the reservation is rolled back (`ZREM`) so the
+rejected call doesn't consume a rate-limit slot. Spend is recorded
+separately, after the real cost is known (`record_spend`), incrementing a
+per-tenant, per-calendar-month Redis counter. **One deliberate overshoot is
+permitted and documented**: a stream is admitted against the budget
+remaining *at start*, so an in-flight stream can push spend past the budget
+by up to its own cost — the alternative (holding a reservation open for the
+duration of a stream) was judged not worth the complexity for a demo-scale
+gateway.
+
+#### Timeout & failover policy
+
+Every upstream call uses `httpx.Timeout(read=10.0, connect=3.0)`
+(`prism/main.py`). `prism/providers.py` distinguishes two upstream failure
+modes:
+
+- **Skip immediately** (`skip_provider`): `429`, `503`, or a timeout
+  (`status is None`). A provider that isn't answering, or is explicitly
+  telling you to back off, gets exactly one attempt before the chain moves
+  to the next provider — a hung upstream should never make the client wait
+  through several retries's worth of timeouts (fixed from an earlier ~30s
+  same-provider retry loop to ~10s; see `docs/verification-report.md`).
+- **Retry with backoff** (`transient` but not `skip_provider`, i.e. `5xx`
+  other than `503`): retried on the *same* provider with exponential
+  backoff, up to `retry.max_attempts` from `gateway_config.sample.json` —
+  a flaky provider erroring intermittently is worth retrying in place.
+
+Anything else (a non-transient 4xx) fails the chain immediately.
+
+#### Cache scoping
+
+`prism/cache.py` keys the semantic cache by `(virtual_key, model_alias)` —
+never shared across tenants or aliases — using a `WHERE` clause plus a
+pgvector nearest-neighbor search on the embedding column. The embedded text
+is the **full role-prefixed message array** (`"user: ...\nassistant:
+...\nuser: ..."`), not just the last message, so a different conversation
+history can never produce a false hit even if the final question matches.
+Similarity threshold is per-tenant (search: 0.92, free-tier: 0.85 — looser
+thresholds trade recall for false-positive risk, calibrated in
+`docs/verification-report.md`). Refusal-shaped responses are never stored
+(`_REFUSAL_MARKERS`), so a transient refusal can't get cached and replayed
+forever. Cache hits are metered as **served tokens at $0 cost** (the tokens
+in the cached response's own `usage` are logged, cost stays zero) — this is
+what makes client-side token sums reconcile exactly against `/admin/usage`.
+There is **no TTL** — see [Known limitations](#known-limitations).
+
+#### Routing (`auto` tier)
+
+`prism/routing.py` combines two **generic** difficulty signals — neither
+tuned against the eval set — with a hand-authored anchor-embedding vote:
+
+- Regex signal lists (`COMPLEX_SIGNALS`/`SIMPLE_SIGNALS`) for reasoning/
+  design/proof markers vs. lookup/transform markers, matched on the last
+  user message.
+- Two centroids computed once at startup from hand-authored anchor prompts
+  (`FAST_ANCHORS`/`SMART_ANCHORS` — 15 each, written independently of
+  `data/routing_eval.jsonl`), used as a tie-breaker when signal counts are
+  equal.
+
+`data/routing_eval.jsonl` labels are **only read by `prism.eval_routing`**
+for scoring — the router itself never sees expected tiers, so the eval
+number reflects generalization, not overfitting to the answer key. The last
+user message is truncated to 2000 chars (head + tail, keeping the trailing
+question) before classification. Measured accuracy: **20/20 (1.0)** against
+a length-based baseline of **0.45** (`docs/verification-report.md`).
+
+#### Streaming
+
+`prism/streaming.py` passes upstream SSE chunks through **unbuffered** —
+each line is forwarded as it arrives, never assembled into a full completion
+first. Usage/cost are only known from the **final chunk**, so metering and
+cache-store happen in a `BackgroundTask` that runs after the response has
+closed. A mid-stream upstream failure emits one `data:` SSE error event and
+stops — it never splices a second provider's output into an already-started
+stream. `x-prism-cost-usd` is intentionally **omitted** on streaming
+responses (headers go out before the cost is known); `x-prism-provider`,
+`x-prism-cache`, and `x-prism-fallback` are still sent up front.
+
+#### Metering
+
+`prism/metering.py` computes cost as `Decimal`, quantized to 8 decimal
+places, from **provider-reported `usage` only** — never client-declared
+token counts. Budget windows are calendar months, reset-on-read (no
+proration). Redis holds the live per-tenant/per-month spend counter for fast
+admission checks; on startup, `Admission.rebuild` reconstructs it from
+Postgres's `usage_monthly` table, so a Redis restart (or a fresh
+`docker compose up`) never resets a tenant's spend to zero mid-month.
+
+## Testing & verification
+
+```bash
+.venv/bin/pytest -q                                  # 52 tests, unit + integration
+.venv/bin/python -m prism.eval_routing                # routing accuracy vs data/routing_eval.jsonl
+.venv/bin/python scripts/smoke_test.py --url http://localhost:8080 --key prism-sk-search-1a2b3c
+.venv/bin/python scripts/load_test.py --url http://localhost:8080 --key prism-sk-free-7g8h9i \
+    --model fast --requests 30 --concurrency 10 --rpm-limit 10
+```
+
+Full live-verification results (smoke, load + `/admin/usage` reconciliation,
+routing eval, cache calibration, four-part failure drill, budget drill, added
+latency) are in **[`docs/verification-report.md`](docs/verification-report.md)**.
+
+## Known limitations
+
+- **Single-instance rate limiting.** Counters live in Redis but are only
+  ever driven by one gateway process; a distributed deployment behind a load
+  balancer would need per-instance coordination (Stretch, not built).
+- **Stream budget overshoot.** A stream is admitted against budget-remaining
+  at start and can overshoot by its own cost (see
+  [Atomic admission](#atomic-admission)) — permitted by design.
+- **No cache TTL/eviction.** Cache entries never expire; a time-sensitive
+  prompt ("what's the latest version of X") can serve a stale cached answer
+  indefinitely.
+- **`tokens_per_minute` is stored but not enforced** — only
+  `requests_per_minute` gates admission today.
+- **Demo-grade admin token.** `PRISM_ADMIN_TOKEN` is a single static shared
+  secret, not per-admin auth.
+- **Console is intentionally unpolished** — tables and numbers, no UI
+  investment; per the problem statement, UI polish isn't graded.
+
+## Repo map
+
+Starter pack (provided, not modified except where noted):
+
+- `data/` — seed tenants, model pricing, gateway config, routing eval set,
+  sample requests.
+- `scripts/` — `mock_provider.py`, `smoke_test.py`, `load_test.py`,
+  `validate_pack.py`.
+- `docs/API_CONTRACT.md`, `docs/DATA_MODEL.md`, `docs/EVALUATION_GUIDE.md`,
+  `docs/IMPLEMENTATION_GUIDE.md` — capstone spec docs.
+- `PRISM_PROBLEM_STATEMENT.md` — the assignment.
+
+This submission:
+
+- `prism/` — the gateway (`main.py`, `admission.py`, `cache.py`, `config.py`,
+  `db.py`, `embeddings.py`, `errors.py`, `eval_routing.py`, `metering.py`,
+  `providers.py`, `routing.py`, `streaming.py`, `admin.py` + `console/`).
+- `tests/` — 52 pytest tests across config, db, admission, providers,
+  streaming, cache, routing, admin.
+- `docker-compose.yml` — Postgres (pgvector) + Redis.
+- `docs/verification-report.md` — live verification run (this branch).
+- `docs/superpowers/` — internal spec/plan working notes from the build
+  process, kept for traceability.
