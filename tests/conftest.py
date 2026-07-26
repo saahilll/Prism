@@ -36,3 +36,37 @@ async def redis_client(settings):
     await r.flushdb()
     yield r
     await r.aclose()
+
+
+import httpx
+from asgi_lifespan import LifespanManager
+
+from prism.providers import FakeProvider
+
+
+@pytest.fixture
+def fakes():
+    return {"alpha": FakeProvider("alpha"), "beta": FakeProvider("beta")}
+
+
+@pytest.fixture
+async def client(settings, pool, redis_client, fakes):
+    """Gateway wired to fake providers; pool/redis fixtures guarantee clean state."""
+    from prism.main import create_app
+
+    app = create_app(settings=settings, provider_factory=lambda s, c: fakes)
+    async with LifespanManager(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gw") as c:
+            yield c
+
+
+def chat_body(model="fast", content="What is a message queue?", stream=False):
+    body = {"model": model, "messages": [{"role": "user", "content": content}]}
+    if stream:
+        body["stream"] = True
+    return body
+
+
+def auth_headers(key="prism-sk-search-1a2b3c"):
+    return {"Authorization": f"Bearer {key}"}
