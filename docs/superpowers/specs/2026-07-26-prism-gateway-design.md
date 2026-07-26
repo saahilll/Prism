@@ -23,10 +23,22 @@ Rationale: the control plane (routing, admission, cache, metering) is entirely o
 
 ## Repository layout
 
+Mirrors the starter pack's top-level structure (`data/`, `scripts/`, `docs/`) so the provided commands, script paths, and docs references work verbatim; our code sits alongside in `prism/` and `tests/`.
+
 ```
-prism/                  # gateway package
+PRISM_PROBLEM_STATEMENT.md   # from starter pack, unmodified
+data/                   # starter pack seed data, unmodified
+  model_pricing.json, seed_keys.json, gateway_config.sample.json,
+  sample_requests.jsonl, routing_eval.jsonl
+scripts/                # starter pack utilities, unmodified
+  mock_provider.py, smoke_test.py, load_test.py, validate_pack.py
+docs/                   # starter pack docs + ours
+  API_CONTRACT.md, DATA_MODEL.md, EVALUATION_GUIDE.md, IMPLEMENTATION_GUIDE.md
+  verification-report.md          # ours
+  superpowers/specs/              # design specs (this file)
+prism/                  # gateway package (ours)
   main.py               # FastAPI app, wiring, startup (load seeds, rebuild counters)
-  config.py             # load model_pricing.json, seed_keys.json, gateway config; env vars
+  config.py             # load data/*.json + gateway config; env vars
   auth.py               # virtual key resolution
   admission.py          # Redis Lua atomic RPM+budget reserve; spend recording
   routing.py            # alias resolution, fallback chains, auto classifier (hybrid)
@@ -39,12 +51,12 @@ prism/                  # gateway package
   eval_routing.py       # one-command routing eval (python -m prism.eval_routing)
   console/index.html    # ops console
   db.py                 # asyncpg pool, schema DDL/migration on startup
-capstone/               # vendored starter pack: data/, scripts/, docs/
 tests/                  # pytest suite
 docker-compose.yml      # postgres(pgvector image), redis
 README.md               # setup, API, design decisions, limitations
-docs/verification-report.md
 ```
+
+Implementation follows the starter pack's suggested build order (`docs/IMPLEMENTATION_GUIDE.md` Steps 1–9): mocks first, core pass-through, keys/limits/budgets, streaming, routing/retries/failover, `auto` router + eval, semantic cache, usage API + console, verification.
 
 ## Data model (Postgres)
 
