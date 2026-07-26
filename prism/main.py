@@ -55,6 +55,8 @@ def create_app(settings=None, provider_factory=None, embedder=None) -> FastAPI:
         await app.state.pool.close()
 
     app = FastAPI(title="Prism", lifespan=lifespan)
+    from prism.admin import build_admin_router
+    app.include_router(build_admin_router())
 
     @app.get("/health")
     async def health():
