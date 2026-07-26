@@ -47,7 +47,8 @@ def create_app(settings=None, provider_factory=None, embedder=None) -> FastAPI:
         emb = embedder or Embedder()
         app.state.embedder = emb
         app.state.router = Router(emb)
-        app.state.cache = None    # installed in Task 9
+        from prism.cache import SemanticCache
+        app.state.cache = SemanticCache(emb)
         yield
         await app.state.client.aclose()
         await app.state.redis.aclose()
