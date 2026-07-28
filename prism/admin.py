@@ -133,6 +133,26 @@ def build_admin_router() -> APIRouter:
             "SELECT virtual_key FROM tenants ORDER BY virtual_key")]
         return {"keys": [await _usage_row(pool, k, start, end) for k in keys]}
 
+    @router.get("/admin/usage/daily")
+    async def usage_daily(request: Request, days: int = 30, key: Optional[str] = None):
+        _check(request)
+        days = max(1, min(days, 90))
+        start = datetime.now(timezone.utc).date() - timedelta(days=days - 1)
+        q = """SELECT created_at::date AS day, count(*) AS requests,
+                      coalesce(sum(cost_usd), 0)::float8 AS cost_usd,
+                      count(*) FILTER (WHERE status = 'cache_hit') AS cache_hits
+               FROM request_logs
+               WHERE status IN ('ok', 'cache_hit') AND created_at >= $1 {}
+               GROUP BY 1 ORDER BY 1"""
+        pool = request.app.state.pool
+        if key:
+            rows = await pool.fetch(q.format("AND virtual_key = $2"), start, key)
+        else:
+            rows = await pool.fetch(q.format(""), start)
+        return {"days": [{"day": str(r["day"]), "requests": r["requests"],
+                          "cost_usd": r["cost_usd"], "cache_hits": r["cache_hits"]}
+                         for r in rows]}
+
     @router.get("/admin/logs")
     async def logs(request: Request, key: Optional[str] = None, limit: int = 50):
         _check(request)
@@ -140,7 +160,7 @@ def build_admin_router() -> APIRouter:
         q = """SELECT request_id::text, virtual_key, requested_model, resolved_provider,
                       resolved_model, status, prompt_tokens, completion_tokens,
                       cost_usd::float8 AS cost_usd, cache, fallback, route_reason,
-                      retries, latency_ms, created_at::text
+                      retries, latency_ms, upstream_ms, created_at::text
                FROM request_logs {} ORDER BY created_at DESC LIMIT $1"""
         if key:
             rows = await pool.fetch(q.format("WHERE virtual_key = $2"), limit, key)

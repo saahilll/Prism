@@ -82,3 +82,26 @@ async def test_delete_soft_disables(client):
     r = await client.delete(f"/admin/keys/{key}", headers=ADMIN)
     assert r.status_code == 200 and r.json()["status"] == "disabled"
     assert (await client.delete("/admin/keys/missing", headers=ADMIN)).status_code == 404
+
+
+async def test_usage_daily(client):
+    from tests.conftest import auth_headers, chat_body
+    for i in range(3):
+        await client.post("/v1/chat/completions", json=chat_body(content=f"daily {i}"),
+                          headers=auth_headers("prism-sk-research-4d5e6f"))
+    r = await client.get("/admin/usage/daily?days=7", headers=ADMIN)
+    assert r.status_code == 200
+    days = r.json()["days"]
+    assert len(days) == 1 and days[0]["requests"] == 3 and days[0]["cost_usd"] > 0
+    filtered = await client.get("/admin/usage/daily?days=7&key=prism-sk-search-1a2b3c",
+                                headers=ADMIN)
+    assert filtered.json()["days"] == []
+    assert (await client.get("/admin/usage/daily")).status_code == 401
+
+
+async def test_logs_include_upstream_ms(client):
+    from tests.conftest import auth_headers, chat_body
+    await client.post("/v1/chat/completions", json=chat_body(content="upstream ms probe"),
+                      headers=auth_headers("prism-sk-research-4d5e6f"))
+    logs = (await client.get("/admin/logs?limit=1", headers=ADMIN)).json()["logs"]
+    assert "upstream_ms" in logs[0]
