@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 
 from prism.db import current_month
 
-_CONSOLE = Path(__file__).parent / "console" / "index.html"
+_CONSOLE = Path(__file__).parent / "console" / "dist" / "index.html"
 _TEAM_RE = re.compile(r"^[a-z0-9-]{1,32}$")
 _MUTABLE = {"monthly_budget_usd", "rpm_limit", "model_allowlist",
             "cache_enabled", "cache_similarity_threshold", "status"}

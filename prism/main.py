@@ -58,6 +58,14 @@ def create_app(settings=None, provider_factory=None, embedder=None) -> FastAPI:
     from prism.admin import build_admin_router
     app.include_router(build_admin_router())
 
+    from pathlib import Path
+
+    from starlette.staticfiles import StaticFiles
+
+    assets = Path(__file__).parent / "console" / "dist" / "assets"
+    app.mount("/console/assets", StaticFiles(directory=str(assets), check_dir=False),
+              name="console-assets")
+
     @app.get("/health")
     async def health():
         await app.state.pool.fetchval("SELECT 1")
