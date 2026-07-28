@@ -138,9 +138,11 @@ export function Th({ children }: { children?: ReactNode }) {
   );
 }
 
-export function Td({ children, className = "" }: { children?: ReactNode; className?: string }) {
+export function Td({ children, className = "", colSpan }: {
+  children?: ReactNode; className?: string; colSpan?: number;
+}) {
   return (
-    <td className={`border-b border-slate-100 px-3 py-2 text-sm text-slate-700 dark:border-slate-800/60 dark:text-slate-300 ${className}`}>
+    <td colSpan={colSpan} className={`border-b border-slate-100 px-3 py-2 text-sm text-slate-700 dark:border-slate-800/60 dark:text-slate-300 ${className}`}>
       {children}
     </td>
   );
