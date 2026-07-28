@@ -17,6 +17,19 @@ class Tenant:
     cache_similarity_threshold: Optional[float]
     status: str = "active"
 
+    @classmethod
+    def from_row(cls, row) -> "Tenant":
+        return cls(
+            virtual_key=row["virtual_key"],
+            team=row["team"],
+            monthly_budget_usd=row["monthly_budget_usd"],
+            rpm_limit=row["rpm_limit"],
+            model_allowlist=tuple(row["model_allowlist"]),
+            cache_enabled=row["cache_enabled"],
+            cache_similarity_threshold=row["cache_similarity_threshold"],
+            status=row["status"],
+        )
+
 
 @dataclass(frozen=True)
 class ProviderCfg:

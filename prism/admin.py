@@ -55,7 +55,8 @@ def build_admin_router() -> APIRouter:
         start, end = _parse_range(frm, to)
         if key:
             return await _usage_row(pool, key, start, end)
-        keys = [t for t in request.app.state.settings.tenants]
+        keys = [r["virtual_key"] for r in await pool.fetch(
+            "SELECT virtual_key FROM tenants ORDER BY virtual_key")]
         return {"keys": [await _usage_row(pool, k, start, end) for k in keys]}
 
     @router.get("/admin/logs")

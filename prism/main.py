@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from prism import errors
 from prism.admission import Admission
 from prism.config import load_settings
-from prism.db import init_pool, record_request, seed_tenants
+from prism.db import init_pool, record_request, seed_tenants, fetch_tenant
 from prism.errors import PrismError, error_body
 from prism.metering import compute_cost, format_cost
 from prism.providers import OpenAIHTTPProvider, UpstreamError, call_chain
@@ -80,7 +80,7 @@ def create_app(settings=None, provider_factory=None, embedder=None) -> FastAPI:
         try:
             auth = request.headers.get("authorization", "")
             virtual_key = auth.removeprefix("Bearer ").strip() if auth.startswith("Bearer ") else ""
-            tenant = s.tenants.get(virtual_key)
+            tenant = await fetch_tenant(state.pool, virtual_key) if virtual_key else None
             if tenant is None or tenant.status != "active":
                 raise errors.auth_error()
 

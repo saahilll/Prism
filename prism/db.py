@@ -79,15 +79,16 @@ async def seed_tenants(pool, tenants: dict):
                 """INSERT INTO tenants (virtual_key, team, monthly_budget_usd, rpm_limit,
                        model_allowlist, cache_enabled, cache_similarity_threshold, status)
                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-                   ON CONFLICT (virtual_key) DO UPDATE SET
-                       team=EXCLUDED.team, monthly_budget_usd=EXCLUDED.monthly_budget_usd,
-                       rpm_limit=EXCLUDED.rpm_limit, model_allowlist=EXCLUDED.model_allowlist,
-                       cache_enabled=EXCLUDED.cache_enabled,
-                       cache_similarity_threshold=EXCLUDED.cache_similarity_threshold,
-                       status=EXCLUDED.status""",
+                   ON CONFLICT (virtual_key) DO NOTHING""",
                 t.virtual_key, t.team, t.monthly_budget_usd, t.rpm_limit,
                 list(t.model_allowlist), t.cache_enabled, t.cache_similarity_threshold, t.status,
             )
+
+
+async def fetch_tenant(pool, virtual_key: str):
+    from prism.config import Tenant
+    row = await pool.fetchrow("SELECT * FROM tenants WHERE virtual_key=$1", virtual_key)
+    return Tenant.from_row(row) if row else None
 
 
 async def record_request(pool, *, request_id, virtual_key, requested_model,
