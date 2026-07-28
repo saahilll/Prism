@@ -47,6 +47,13 @@ async def test_create_validation(client):
     assert (await create(client, monthly_budget_usd=-1)).status_code == 422
     assert (await create(client, rpm_limit=0)).status_code == 422
     assert (await create(client, bogus_field=1)).status_code == 422
+    assert (await create(client, rpm_limit=True)).status_code == 422
+    assert (await create(client, cache_similarity_threshold=True)).status_code == 422
+    assert (await create(client, monthly_budget_usd=True)).status_code == 422
+
+
+async def test_create_rejects_status(client):
+    assert (await create(client, status="disabled")).status_code == 422
 
 
 async def test_cache_enabled_defaults_threshold(client):
@@ -77,6 +84,23 @@ async def test_patch_key(client):
     assert bad.status_code == 422
 
 
+async def test_patch_single_field_preserves_others(client):
+    created = (await create(client, monthly_budget_usd=25, rpm_limit=42,
+                            model_allowlist=["fast", "smart"], cache_enabled=True,
+                            cache_similarity_threshold=0.8)).json()
+    key = created["virtual_key"]
+    r = await client.patch(f"/admin/keys/{key}", json={"monthly_budget_usd": 77}, headers=ADMIN)
+    assert r.status_code == 200
+    row = r.json()
+    assert row["monthly_budget_usd"] == 77
+    assert row["team"] == created["team"]
+    assert row["rpm_limit"] == created["rpm_limit"] == 42
+    assert row["model_allowlist"] == created["model_allowlist"]
+    assert row["cache_enabled"] == created["cache_enabled"] is True
+    assert row["cache_similarity_threshold"] == created["cache_similarity_threshold"] == 0.8
+    assert row["status"] == created["status"] == "active"
+
+
 async def test_delete_soft_disables(client):
     key = (await create(client)).json()["virtual_key"]
     r = await client.delete(f"/admin/keys/{key}", headers=ADMIN)
@@ -105,3 +129,8 @@ async def test_logs_include_upstream_ms(client):
                       headers=auth_headers("prism-sk-research-4d5e6f"))
     logs = (await client.get("/admin/logs?limit=1", headers=ADMIN)).json()["logs"]
     assert "upstream_ms" in logs[0]
+
+
+async def test_logs_clamps_negative_limit(client):
+    r = await client.get("/admin/logs?limit=-1", headers=ADMIN)
+    assert r.status_code == 200

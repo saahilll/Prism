@@ -44,6 +44,8 @@ def _validate_fields(body: dict, settings, *, extra_allowed=frozenset()) -> dict
         raise HTTPException(422, f"unknown fields: {', '.join(sorted(unknown))}")
     out = {}
     if "monthly_budget_usd" in body:
+        if isinstance(body["monthly_budget_usd"], bool):
+            raise HTTPException(422, "'monthly_budget_usd' must be a number")
         try:
             budget = Decimal(str(body["monthly_budget_usd"]))
         except (InvalidOperation, TypeError):
@@ -52,7 +54,8 @@ def _validate_fields(body: dict, settings, *, extra_allowed=frozenset()) -> dict
             raise HTTPException(422, "'monthly_budget_usd' must be >= 0")
         out["monthly_budget_usd"] = budget
     if "rpm_limit" in body:
-        if not isinstance(body["rpm_limit"], int) or body["rpm_limit"] < 1:
+        if (isinstance(body["rpm_limit"], bool) or not isinstance(body["rpm_limit"], int)
+                or body["rpm_limit"] < 1):
             raise HTTPException(422, "'rpm_limit' must be an integer >= 1")
         out["rpm_limit"] = body["rpm_limit"]
     if "model_allowlist" in body:
@@ -72,7 +75,8 @@ def _validate_fields(body: dict, settings, *, extra_allowed=frozenset()) -> dict
         out["cache_enabled"] = body["cache_enabled"]
     if "cache_similarity_threshold" in body:
         thr = body["cache_similarity_threshold"]
-        if thr is not None and (not isinstance(thr, (int, float)) or not 0 < thr <= 1):
+        if thr is not None and (isinstance(thr, bool) or not isinstance(thr, (int, float))
+                                 or not 0 < thr <= 1):
             raise HTTPException(422, "'cache_similarity_threshold' must be in (0, 1]")
         out["cache_similarity_threshold"] = thr
     if "status" in body:
@@ -156,6 +160,7 @@ def build_admin_router() -> APIRouter:
     @router.get("/admin/logs")
     async def logs(request: Request, key: Optional[str] = None, limit: int = 50):
         _check(request)
+        limit = max(1, min(limit, 500))
         pool = request.app.state.pool
         q = """SELECT request_id::text, virtual_key, requested_model, resolved_provider,
                       resolved_model, status, prompt_tokens, completion_tokens,
@@ -213,6 +218,8 @@ def build_admin_router() -> APIRouter:
         team = body.get("team") if isinstance(body, dict) else None
         if not isinstance(team, str) or not _TEAM_RE.fullmatch(team):
             raise HTTPException(422, "'team' is required and must match [a-z0-9-]{1,32}")
+        if "status" in body:
+            raise HTTPException(422, "unknown fields: status")
         fields = _validate_fields(body, request.app.state.settings, extra_allowed={"team"})
         cache_enabled = fields.get("cache_enabled", False)
         threshold = fields.get("cache_similarity_threshold")
