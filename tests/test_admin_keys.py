@@ -54,6 +54,15 @@ async def test_cache_enabled_defaults_threshold(client):
     assert row["cache_enabled"] is True and row["cache_similarity_threshold"] == 0.9
 
 
+async def test_custom_threshold_preserved(client):
+    row = (await create(client, cache_enabled=True, cache_similarity_threshold=0.87)).json()
+    assert row["cache_similarity_threshold"] == 0.87
+    # verify it persists on GET /admin/keys
+    listed = (await client.get("/admin/keys", headers=ADMIN)).json()["keys"]
+    found = next(k for k in listed if k["virtual_key"] == row["virtual_key"])
+    assert found["cache_similarity_threshold"] == 0.87
+
+
 async def test_patch_key(client):
     key = (await create(client)).json()["virtual_key"]
     r = await client.patch(f"/admin/keys/{key}",

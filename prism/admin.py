@@ -28,7 +28,7 @@ def _key_row(row) -> dict:
         "rpm_limit": row["rpm_limit"],
         "model_allowlist": list(row["model_allowlist"]),
         "cache_enabled": row["cache_enabled"],
-        "cache_similarity_threshold": round(threshold, 1) if threshold is not None else None,
+        "cache_similarity_threshold": round(threshold, 6) if threshold is not None else None,
         "status": row["status"], "created_at": str(row["created_at"]),
         "month_requests": row["month_requests"] if "month_requests" in row else 0,
         "month_cost_usd": float(row["month_cost_usd"]) if "month_cost_usd" in row else 0.0,
