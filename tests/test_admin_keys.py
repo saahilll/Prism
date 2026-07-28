@@ -1,0 +1,75 @@
+from tests.conftest import auth_headers, chat_body
+
+ADMIN = {"X-Admin-Token": "prism-admin-demo"}
+
+
+async def create(client, **over):
+    body = {"team": "acme", **over}
+    return await client.post("/admin/keys", json=body, headers=ADMIN)
+
+
+async def test_keys_require_admin_token(client):
+    assert (await client.get("/admin/keys")).status_code == 401
+    assert (await client.post("/admin/keys", json={"team": "x"})).status_code == 401
+    assert (await client.patch("/admin/keys/k", json={})).status_code == 401
+    assert (await client.delete("/admin/keys/k")).status_code == 401
+    assert (await client.get("/admin/models")).status_code == 401
+
+
+async def test_models_lists_aliases(client):
+    r = await client.get("/admin/models", headers=ADMIN)
+    assert r.status_code == 200
+    assert {"fast", "smart", "auto"} <= set(r.json()["models"])
+
+
+async def test_create_key_and_use_it(client):
+    r = await create(client, monthly_budget_usd=25, model_allowlist=["fast", "smart"])
+    assert r.status_code == 201
+    row = r.json()
+    assert row["virtual_key"].startswith("prism-sk-acme-") and len(row["virtual_key"]) > 18
+    assert row["monthly_budget_usd"] == 25 and row["status"] == "active"
+    assert row["month_requests"] == 0
+
+    listed = (await client.get("/admin/keys", headers=ADMIN)).json()["keys"]
+    assert row["virtual_key"] in [k["virtual_key"] for k in listed]
+
+    # the new key works on the data plane immediately
+    chat = await client.post("/v1/chat/completions", json=chat_body(),
+                             headers=auth_headers(row["virtual_key"]))
+    assert chat.status_code == 200
+
+
+async def test_create_validation(client):
+    assert (await create(client, team="Bad Team!")).status_code == 422
+    assert (await client.post("/admin/keys", json={}, headers=ADMIN)).status_code == 422
+    assert (await create(client, model_allowlist=["nope"])).status_code == 422
+    assert (await create(client, cache_similarity_threshold=1.5)).status_code == 422
+    assert (await create(client, monthly_budget_usd=-1)).status_code == 422
+    assert (await create(client, rpm_limit=0)).status_code == 422
+    assert (await create(client, bogus_field=1)).status_code == 422
+
+
+async def test_cache_enabled_defaults_threshold(client):
+    row = (await create(client, cache_enabled=True)).json()
+    assert row["cache_enabled"] is True and row["cache_similarity_threshold"] == 0.9
+
+
+async def test_patch_key(client):
+    key = (await create(client)).json()["virtual_key"]
+    r = await client.patch(f"/admin/keys/{key}",
+                           json={"monthly_budget_usd": 99, "status": "disabled"}, headers=ADMIN)
+    assert r.status_code == 200
+    assert r.json()["monthly_budget_usd"] == 99 and r.json()["status"] == "disabled"
+    # disabled key rejected on the data plane
+    chat = await client.post("/v1/chat/completions", json=chat_body(), headers=auth_headers(key))
+    assert chat.status_code == 401
+    assert (await client.patch("/admin/keys/missing", json={}, headers=ADMIN)).status_code == 404
+    bad = await client.patch(f"/admin/keys/{key}", json={"status": "zombie"}, headers=ADMIN)
+    assert bad.status_code == 422
+
+
+async def test_delete_soft_disables(client):
+    key = (await create(client)).json()["virtual_key"]
+    r = await client.delete(f"/admin/keys/{key}", headers=ADMIN)
+    assert r.status_code == 200 and r.json()["status"] == "disabled"
+    assert (await client.delete("/admin/keys/missing", headers=ADMIN)).status_code == 404
