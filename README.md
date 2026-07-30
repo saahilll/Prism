@@ -77,11 +77,80 @@ Request lifecycle inside the gateway (`prism/main.py`):
 8. **Respond** — OpenAI-shaped JSON or SSE stream, with the `x-prism-*`
    header contract on every response (including errors).
 
-## Quickstart
+## Quickstart (Docker — everything in containers)
+
+The whole system — gateway, Postgres (pgvector), Redis, and the two mock
+providers — comes up with one command. Only Docker is required; no Python,
+Node, or model download on the host.
+
+```bash
+docker compose up -d --build       # first build ~3-4 min (bakes the embedding model)
+curl http://localhost:8080/health  # {"status":"ok"}
+```
+
+Then hit it like any OpenAI-compatible endpoint:
+
+```bash
+curl -s -X POST http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer prism-sk-search-1a2b3c" \
+  -H "content-type: application/json" \
+  -d '{"model":"fast","messages":[{"role":"user","content":"hello from docker"}]}'
+```
+
+Response headers carry the routing/cost contract
+(`x-prism-provider`, `x-prism-cache`, `x-prism-fallback`, `x-prism-cost-usd`).
+
+| What | Where |
+|---|---|
+| Gateway API | http://localhost:8080 |
+| Product console (UI) | http://localhost:8080/console — login with the admin token `prism-admin-demo` |
+| Admin API | `http://localhost:8080/admin/*` with header `X-Admin-Token: prism-admin-demo` |
+| Mock providers | http://localhost:9001 (alpha), http://localhost:9002 (beta) |
+
+Useful commands:
+
+```bash
+docker compose logs -f gateway         # gateway logs
+docker compose ps                      # service health
+PRISM_PORT=8090 docker compose up -d   # publish the gateway on 8090 if 8080 is taken
+docker compose down                    # stop
+docker compose down -v                 # stop and wipe Postgres (fresh reseed on next up)
+```
+
+Failure drill (kill a provider and watch failover) — the mock providers accept
+injected failures, so this works entirely inside the compose network:
+
+```bash
+curl -s -X POST http://localhost:9001/admin/config -d '{"mode":"down"}'
+# next `fast` request now answers from beta-small with x-prism-fallback: true
+curl -s -X POST http://localhost:9001/admin/config -d '{"mode":"ok"}'
+```
+
+**What the container setup does.** `Dockerfile` builds one image used by three
+services (gateway + both mock providers). It bakes the ~90MB MiniLM ONNX model
+into the image (`FASTEMBED_CACHE_PATH=/opt/fastembed`) so semantic caching and
+`auto` routing work on the very first request with no runtime download. The
+gateway waits on Postgres/Redis healthchecks, then its `lifespan` creates the
+schema, seeds tenants, and rebuilds Redis spend counters — so `up` from an
+empty volume always lands in a consistent, fully-seeded state. In compose the
+gateway reads `data/gateway_config.docker.json`, which is
+`gateway_config.sample.json` with provider `base_url`s pointing at the
+`mock-alpha` / `mock-beta` service names instead of `localhost`.
+
+Troubleshooting:
+
+- **`bind: address already in use`** — something else holds 8080 (or 5432/6379).
+  Use `PRISM_PORT=8090 docker compose up -d`.
+- **Gateway restarts on boot** — check `docker compose logs gateway`; almost
+  always Postgres not yet accepting connections on a very slow first start.
+  It is covered by the healthcheck `depends_on`, so just wait for `up`.
+- **Rebuild after code changes** — `docker compose up -d --build gateway`.
+
+## Quickstart (local, without Docker for the app)
 
 ```bash
 # 1. Infra: Postgres (pgvector) + Redis
-docker compose up -d
+docker compose up -d postgres redis
 
 # 2. Python env
 python3.11 -m venv .venv
@@ -442,7 +511,10 @@ This submission:
   [Console](#console)); builds into `prism/console/dist`.
 - `tests/` — 67 pytest tests across config, metering, db, admission,
   providers, gateway, streaming, cache, routing, admin, admin keys, tenants.
-- `docker-compose.yml` — Postgres (pgvector) + Redis.
+- `Dockerfile` / `.dockerignore` — one image for the gateway and the mock
+  providers, with the embedding model baked in.
+- `docker-compose.yml` — the full stack: gateway, Postgres (pgvector), Redis,
+  and two mock providers.
 - `docs/verification-report.md` — live verification run (this branch).
 - `.github/workflows/ci.yml` — pytest (backend) + console build staleness
   check (frontend) on every push/PR.

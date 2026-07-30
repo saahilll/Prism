@@ -6,8 +6,39 @@ services:
       POSTGRES_DB: prism
     ports: ["5432:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      retries: 20
   redis:
     image: redis:7-alpine
     ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  mock-alpha:
+    build: .
+    command: python scripts/mock_provider.py --port 9001 --name alpha
+    ports: ["9001:9001"]
+  mock-beta:
+    build: .
+    command: python scripts/mock_provider.py --port 9002 --name beta
+    ports: ["9002:9002"]
+
+  gateway:
+    build: .
+    # PRISM_PORT overrides the host port if 8080 is taken locally.
+    ports: ["${PRISM_PORT:-8080}:8080"]
+    environment:
+      DATABASE_URL: postgresql://postgres:prism@postgres:5432/prism
+      REDIS_URL: redis://redis:6379/0
+      PRISM_GATEWAY_CONFIG: data/gateway_config.docker.json
+      PRISM_ADMIN_TOKEN: prism-admin-demo
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
 volumes:
   pgdata:
