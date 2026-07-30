@@ -1,10 +1,24 @@
+const KEY = "prism-theme";
+
+// localStorage throws when browser storage is blocked; theme is not worth crashing boot over.
+function saved(): string | null {
+  try {
+    return localStorage.getItem(KEY);
+  } catch {
+    return null;
+  }
+}
+
 export function initTheme() {
-  const saved = localStorage.getItem("prism-theme");
-  document.documentElement.classList.toggle("dark", saved ? saved === "dark" : true);
+  const pref = saved();
+  const dark = pref ? pref === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+  document.documentElement.classList.toggle("dark", dark);
 }
 
 export function toggleTheme() {
   const dark = !document.documentElement.classList.contains("dark");
   document.documentElement.classList.toggle("dark", dark);
-  localStorage.setItem("prism-theme", dark ? "dark" : "light");
+  try {
+    localStorage.setItem(KEY, dark ? "dark" : "light");
+  } catch { /* storage blocked; theme just won't persist */ }
 }

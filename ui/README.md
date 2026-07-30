@@ -1,32 +1,24 @@
-# React + TypeScript + Vite
+# Prism console (React + TypeScript + Vite + Tailwind)
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Source for the ops console the gateway serves at `GET /console`.
 
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm ci
+npm run dev     # dev server; proxies /admin and /health to http://localhost:8080
+npm run build   # writes ../prism/console/dist — commit the result
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+- `PRISM_API_URL=http://localhost:8090 npm run dev` points the dev proxy at a
+  gateway on another port. The proxy is dev-only: the built app is served by
+  the gateway itself and calls same-origin `/admin`.
+- `base: "/console/"` matches the path the gateway mounts (`/console`, assets
+  under `/console/assets`).
+- The build writes into `../prism/console/dist` on purpose — that directory is
+  committed so the gateway (and the Docker image) can serve the console with no
+  Node toolchain at run time. CI fails if it is out of date with the sources
+  (`git diff --exit-code prism/console/dist`), so **run `npm run build` before
+  committing any change under `ui/`**.
+
+Pages: Overview (stat cards + 30-day chart), Keys (create/edit/disable, one-time
+key reveal), Logs (filters, expandable rows), Cache (hit/miss overall and per key).
+Auth is the admin token, entered on the login screen and sent as `X-Admin-Token`.

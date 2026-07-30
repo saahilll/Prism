@@ -345,8 +345,10 @@ For frontend development:
 cd ui && npm run dev
 ```
 
-The dev server proxies `/admin` and `/health` to `http://localhost:8081`, so
-run the gateway on port 8081 alongside it. **Run `npm run build` before
+The dev server proxies `/admin` and `/health` to `http://localhost:8080`;
+point it elsewhere with `PRISM_API_URL=http://localhost:8090 npm run dev` if
+the gateway is on another port (the proxy is dev-only — the built assets are
+served by the gateway itself and call same-origin `/admin`). **Run `npm run build` before
 committing any change under `ui/`** — CI fails the `console` job if
 `prism/console/dist` doesn't match a fresh build (`git diff --exit-code
 prism/console/dist`).
@@ -482,7 +484,12 @@ latency) are in **[`docs/verification-report.md`](docs/verification-report.md)**
 - **`tokens_per_minute` is stored but not enforced** — only
   `requests_per_minute` gates admission today.
 - **Demo-grade admin token.** `PRISM_ADMIN_TOKEN` is a single static shared
-  secret, not per-admin auth.
+  secret, not per-admin auth. The console keeps it in `localStorage`, which
+  any XSS in the console could read — acceptable here because the console has
+  no user-generated HTML (all values are rendered as text by React) and the
+  token is a demo secret, but a production build should move to a real login
+  endpoint that sets an `HttpOnly`, `SameSite=Strict` session cookie so the
+  credential is never reachable from JavaScript.
 - **Redis spend counters aren't rebuilt on a bare Redis restart.**
   `Admission.rebuild` only runs at gateway startup. If Redis restarts (or is
   flushed) while the gateway process keeps running, its per-tenant spend
