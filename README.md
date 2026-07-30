@@ -137,6 +137,11 @@ gateway reads `data/gateway_config.docker.json`, which is
 `gateway_config.sample.json` with provider `base_url`s pointing at the
 `mock-alpha` / `mock-beta` service names instead of `localhost`.
 
+[`DEMO.md`](DEMO.md) is the presenter's script for the same stack: bring-up,
+reset-to-a-clean-state commands, and eight scripted acts (cache, `auto` routing,
+streaming, rate limit, budget, failover, error contract, console) with the
+verbatim output each one produces.
+
 Troubleshooting:
 
 - **`bind: address already in use`** — something else holds 8080 (or 5432/6379).
@@ -522,6 +527,8 @@ This submission:
   providers, with the embedding model baked in.
 - `docker-compose.yml` — the full stack: gateway, Postgres (pgvector), Redis,
   and two mock providers.
+- `DEMO.md` — presenter script: bring-up, resets, eight demo acts with captured
+  output, Q&A prep, timing plans.
 - `docs/verification-report.md` — live verification run (this branch).
 - `.github/workflows/ci.yml` — pytest (backend) + console build staleness
   check (frontend) on every push/PR.
