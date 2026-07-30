@@ -6,10 +6,14 @@ This is the presenter's script: how to bring the system up, what to say, what
 to run, and what will appear on screen. Every command and every output in the
 "Live demo" section was executed against this machine and captured verbatim.
 
+> **Everything runs in Docker.** `docker compose up -d` starts the gateway,
+> Postgres, Redis and both mock providers — five containers, one command, no
+> host Python needed for the demo itself.
+>
 > **Port note:** the README documents `8080` as the project default, but on this
-> machine `8080` is occupied by another container (`sentinel-adminer`), so this
-> script runs the gateway on **`8081`**. The Vite dev proxy already points at
-> `8081`, so nothing else needs changing.
+> machine `8080` is taken (SSH tunnel), so this script publishes the gateway on
+> **`8090`** via `PRISM_PORT=8090`. On a clean machine drop the variable and use
+> `8080` everywhere below.
 
 ---
 
@@ -31,7 +35,7 @@ to run, and what will appear on screen. Every command and every output in the
 
 ## 1. Bring the system up
 
-Five processes. Run these from `/Users/saahil/Documents/Prism`.
+One command. Run it from `/Users/saahil/Documents/Prism`.
 
 ### Step 1 — Docker VM (colima, not Docker Desktop)
 
@@ -41,66 +45,53 @@ colima start
 
 Takes ~90 seconds cold. Skip if `colima status` already says running.
 
-### Step 2 — Postgres (pgvector) + Redis
+### Step 2 — The whole stack
 
 ```bash
-docker compose up -d
-docker ps --format 'table {{.Names}}\t{{.Status}}'
+pkill -f mock_provider.py            # kill strays from the old host-run flow, if any
+PRISM_PORT=8090 docker compose up -d --build
+docker compose ps
 ```
 
-Expect `prism-postgres-1` and `prism-redis-1` both `Up`.
+Five containers: `gateway`, `postgres`, `redis`, `mock-alpha`, `mock-beta`.
+The gateway waits on the Postgres and Redis healthchecks before it starts, then
+creates the schema, seeds tenants from `data/seed_keys.json`, and rebuilds the
+Redis spend counters from Postgres — so this always lands in a consistent state.
 
-### Step 3 — Two mock providers
+**The first `--build` takes ~3–4 minutes** (it bakes the 90 MB `all-MiniLM-L6-v2`
+embedding model into the image). Every later start is seconds, and there is no
+model download at run time — the first cached request is fast on stage.
 
-```bash
-.venv/bin/python scripts/mock_provider.py --port 9001 --name alpha &
-.venv/bin/python scripts/mock_provider.py --port 9002 --name beta &
-
-curl -s http://localhost:9001/health && curl -s http://localhost:9002/health
-```
-
-Expect `{"status": "ok", "name": "alpha"}` and the same for `beta`.
-
-### Step 4 — The gateway
+### Step 3 — Confirm the stack is live
 
 ```bash
-.venv/bin/uvicorn prism.main:app --port 8081 &
-```
-
-**First start takes ~60–90 seconds** — it downloads the 90 MB embedding model
-(`all-MiniLM-L6-v2`) on a cold cache. Subsequent starts are ~5 seconds. Wait for
-health before demoing:
-
-```bash
-curl -s http://localhost:8081/health
-# {"status":"ok"}
+curl -s http://localhost:8090/health         # {"status":"ok"}
+curl -s http://localhost:9001/health         # {"status": "ok", "name": "alpha"}
+curl -s http://localhost:9002/health         # {"status": "ok", "name": "beta"}
 ```
 
 `/health` checks **both** Postgres and Redis, so a green response proves the
 whole stack is wired.
 
-### Step 5 — Confirm before you present
+### Step 4 — Confirm before you present
 
 ```bash
-.venv/bin/pytest -q                    # -> 70 passed
-.venv/bin/python -m prism.eval_routing # -> accuracy 1.0, baseline 0.45
-open http://localhost:8081/console     # admin token: prism-admin-demo
+docker compose exec gateway python -m prism.eval_routing | head -6
+# -> "accuracy": 1.0, "length_baseline_accuracy": 0.45
+open http://localhost:8090/console           # admin token: prism-admin-demo
 ```
 
-### One-liner to bring everything up
+The test suite runs on the host (tests aren't shipped in the image) against the
+same containerised Postgres and Redis — optional on demo day, worth it the night
+before:
 
 ```bash
-colima start && docker compose up -d && \
-.venv/bin/python scripts/mock_provider.py --port 9001 --name alpha & \
-.venv/bin/python scripts/mock_provider.py --port 9002 --name beta & \
-sleep 2 && .venv/bin/uvicorn prism.main:app --port 8081 &
+.venv/bin/pytest -q                          # -> 70 passed
 ```
 
 ### Shutting down
 
 ```bash
-pkill -f mock_provider.py
-pkill -f "uvicorn prism.main:app"
 docker compose down          # add -v to also wipe the database
 ```
 
@@ -138,8 +129,8 @@ you like, as long as you re-run these two lines each time.
 ### Full reset — everything (use for a rehearsal, not right before presenting)
 
 ```bash
-docker compose down -v && docker compose up -d
-# then restart the gateway; startup re-creates the schema and re-seeds tenants
+docker compose down -v && PRISM_PORT=8090 docker compose up -d
+# the gateway comes back with it and re-creates the schema and re-seeds tenants
 ```
 
 A full reset also empties the console's 30-day chart, which makes the dashboard
@@ -265,9 +256,10 @@ why there are two datastores at all, and it's the split the code actually makes:
 |---|---|---|
 | `prism/` | FastAPI gateway, ~1,100 lines / 13 modules | the system |
 | `ui/` → `prism/console/dist` | React + Vite + TS + Tailwind ops console | see it working without curl |
-| `scripts/mock_provider.py` | stdlib-only fake OpenAI provider, with failure injection | demo failover without breaking a real vendor |
+| `scripts/mock_provider.py` | stdlib-only fake OpenAI provider, with failure injection; runs as the `mock-alpha` / `mock-beta` containers | demo failover without breaking a real vendor |
 | Postgres + pgvector | durable ledger + vector search | one datastore for records *and* semantic cache |
 | Redis | atomic admission control | the only place that can do this race-free |
+| `Dockerfile` + `docker-compose.yml` | all five services, one image for gateway and mocks, embedding model baked in | `docker compose up -d` reproduces the whole demo anywhere |
 
 ---
 
@@ -383,7 +375,7 @@ export KEY=prism-sk-search-1a2b3c
 export RKEY=prism-sk-research-4d5e6f
 export BKEY=prism-sk-budget-demo-0j1k2l
 export T="X-Admin-Token: prism-admin-demo"
-export URL=http://localhost:8081
+export URL=http://localhost:8090
 ```
 
 ---
@@ -454,7 +446,7 @@ for P in "What is the capital of France?" "Prove that the harmonic series diverg
   curl -s $URL/v1/chat/completions -H "Authorization: Bearer $RKEY" \
     -H "Content-Type: application/json" \
     -d "{\"model\":\"auto\",\"messages\":[{\"role\":\"user\",\"content\":\"$P\"}]}" \
-    | .venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["model"])'
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["model"])'
 done
 ```
 
@@ -475,7 +467,7 @@ scoring script reads them — so that's generalization, not memorization."*
 Optional, if asked to prove it:
 
 ```bash
-.venv/bin/python -m prism.eval_routing | head -20
+docker compose exec gateway python -m prism.eval_routing | head -20
 ```
 
 ---
@@ -504,7 +496,7 @@ so the finished answer still lands in the cache."*
 > "The free-tier key allows 10 requests a minute. I'm going to fire 30 at once."
 
 ```bash
-.venv/bin/python scripts/load_test.py --url $URL --key prism-sk-free-7g8h9i \
+python3 scripts/load_test.py --url $URL --key prism-sk-free-7g8h9i \
   --model fast --requests 30 --concurrency 10 --rpm-limit 10
 ```
 
@@ -532,7 +524,7 @@ start to finish with nothing interleaved. There is no gap."*
 Follow with the reconciliation, which is a strong point:
 
 ```bash
-curl -s -H "$T" "$URL/admin/usage?key=prism-sk-free-7g8h9i" | .venv/bin/python -m json.tool
+curl -s -H "$T" "$URL/admin/usage?key=prism-sk-free-7g8h9i" | python3 -m json.tool
 ```
 
 *"The client added up the cost headers it received. The server computed usage
@@ -604,6 +596,11 @@ the header says `fallback: true` so we can measure how often this happens. The
 client didn't notice and didn't have to. Note it also cost less: beta is the
 cheaper provider, and the cost accounting follows whoever actually served it."*
 
+> If someone re-runs the call right after the restore and it *still* says beta
+> (with `fallback: false`), that's not a bug — alpha stays marked degraded for
+> the cooldown window, so beta is simply the primary for the next minute. Say
+> so: *"it doesn't stampede back the instant the provider twitches."*
+
 **The judgment line:** *"And it went straight to beta — no retries. Not all
 errors deserve a retry. A provider that's **down**, rate-limiting us, or timing
 out gets exactly one attempt and we route around it; retrying a dead server
@@ -633,7 +630,7 @@ not allowlisted -> 403
 empty messages  -> 400
 ```
 
-**Then open the console** — `http://localhost:8081/console`, token
+**Then open the console** — `http://localhost:8090/console`, token
 `prism-admin-demo` — and land the close:
 
 > "Everything I just did is on this dashboard. **Overview** — requests and spend
@@ -812,24 +809,27 @@ concurrency, resilience.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `failed to connect to the docker API` | colima not running | `colima start` |
-| Gateway hangs ~90s on first start | downloading the 90 MB embedding model | wait; it's cached after the first run |
-| `/health` returns 500 | Postgres or Redis not up | `docker compose up -d` |
+| First `up --build` takes minutes | baking the 90 MB embedding model into the image | one-time; later starts are seconds |
+| `/health` refused | gateway container still starting | `docker compose ps`, then `docker compose logs gateway` |
+| Gateway container restarting | almost always Postgres not ready yet | healthchecks handle it — wait for `up`, then check the logs |
 | First cache call shows `hit` | that prompt was cached in an earlier run | run the cache-clear reset (§2) |
 | Budget demo returns 402 immediately | budget already spent in an earlier run | run the Redis `DEL` reset (§2) |
 | Paraphrase doesn't hit the cache | pair scores below the 0.92 threshold | use the message-queue pair (§2) |
 | Rate-limit burst accepts 0 | the free-tier key's 60s window is still full from a previous burst | wait 60 seconds and re-run |
-| Port 8080 refuses to bind | taken by the `sentinel-adminer` container | use 8081, as this whole script does |
+| `bind: address already in use` on 8080 | 8080 taken on this machine | `PRISM_PORT=8090 docker compose up -d`, as this whole script does |
+| Changed code isn't live | the image still has the old copy | `docker compose up -d --build gateway` |
+| Failure injection on 9001 changes nothing | a **leftover host** `mock_provider.py` from the old venv flow is squatting on 9001/9002, so colima's published container port loses and your `curl` is hitting the stray process | `pkill -f mock_provider.py && docker compose restart mock-alpha mock-beta` |
 | Console shows "gateway unreachable" | gateway down, or wrong port | check `curl $URL/health` |
 | Console login rejected | wrong token | default is `prism-admin-demo` |
 
 ### Health check before you walk on stage
 
 ```bash
+docker compose ps                             # five containers, all Up
 curl -s http://localhost:9001/health          # {"status": "ok", "name": "alpha"}
 curl -s http://localhost:9002/health          # {"status": "ok", "name": "beta"}
-curl -s http://localhost:8081/health          # {"status":"ok"}
+curl -s http://localhost:8090/health          # {"status":"ok"}
 curl -s http://localhost:9001/admin/config    # mode must be "ok", not "down"
-.venv/bin/pytest -q                           # 70 passed
 
 # the two resets — always run both
 docker exec prism-postgres-1 psql -U postgres -d prism \
