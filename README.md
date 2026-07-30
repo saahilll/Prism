@@ -77,11 +77,80 @@ Request lifecycle inside the gateway (`prism/main.py`):
 8. **Respond** — OpenAI-shaped JSON or SSE stream, with the `x-prism-*`
    header contract on every response (including errors).
 
-## Quickstart
+## Quickstart (Docker — everything in containers)
+
+The whole system — gateway, Postgres (pgvector), Redis, and the two mock
+providers — comes up with one command. Only Docker is required; no Python,
+Node, or model download on the host.
+
+```bash
+docker compose up -d --build       # first build ~3-4 min (bakes the embedding model)
+curl http://localhost:8080/health  # {"status":"ok"}
+```
+
+Then hit it like any OpenAI-compatible endpoint:
+
+```bash
+curl -s -X POST http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer prism-sk-search-1a2b3c" \
+  -H "content-type: application/json" \
+  -d '{"model":"fast","messages":[{"role":"user","content":"hello from docker"}]}'
+```
+
+Response headers carry the routing/cost contract
+(`x-prism-provider`, `x-prism-cache`, `x-prism-fallback`, `x-prism-cost-usd`).
+
+| What | Where |
+|---|---|
+| Gateway API | http://localhost:8080 |
+| Product console (UI) | http://localhost:8080/console — login with the admin token `prism-admin-demo` |
+| Admin API | `http://localhost:8080/admin/*` with header `X-Admin-Token: prism-admin-demo` |
+| Mock providers | http://localhost:9001 (alpha), http://localhost:9002 (beta) |
+
+Useful commands:
+
+```bash
+docker compose logs -f gateway         # gateway logs
+docker compose ps                      # service health
+PRISM_PORT=8090 docker compose up -d   # publish the gateway on 8090 if 8080 is taken
+docker compose down                    # stop
+docker compose down -v                 # stop and wipe Postgres (fresh reseed on next up)
+```
+
+Failure drill (kill a provider and watch failover) — the mock providers accept
+injected failures, so this works entirely inside the compose network:
+
+```bash
+curl -s -X POST http://localhost:9001/admin/config -d '{"mode":"down"}'
+# next `fast` request now answers from beta-small with x-prism-fallback: true
+curl -s -X POST http://localhost:9001/admin/config -d '{"mode":"ok"}'
+```
+
+**What the container setup does.** `Dockerfile` builds one image used by three
+services (gateway + both mock providers). It bakes the ~90MB MiniLM ONNX model
+into the image (`FASTEMBED_CACHE_PATH=/opt/fastembed`) so semantic caching and
+`auto` routing work on the very first request with no runtime download. The
+gateway waits on Postgres/Redis healthchecks, then its `lifespan` creates the
+schema, seeds tenants, and rebuilds Redis spend counters — so `up` from an
+empty volume always lands in a consistent, fully-seeded state. In compose the
+gateway reads `data/gateway_config.docker.json`, which is
+`gateway_config.sample.json` with provider `base_url`s pointing at the
+`mock-alpha` / `mock-beta` service names instead of `localhost`.
+
+Troubleshooting:
+
+- **`bind: address already in use`** — something else holds 8080 (or 5432/6379).
+  Use `PRISM_PORT=8090 docker compose up -d`.
+- **Gateway restarts on boot** — check `docker compose logs gateway`; almost
+  always Postgres not yet accepting connections on a very slow first start.
+  It is covered by the healthcheck `depends_on`, so just wait for `up`.
+- **Rebuild after code changes** — `docker compose up -d --build gateway`.
+
+## Quickstart (local, without Docker for the app)
 
 ```bash
 # 1. Infra: Postgres (pgvector) + Redis
-docker compose up -d
+docker compose up -d postgres redis
 
 # 2. Python env
 python3.11 -m venv .venv
@@ -227,10 +296,60 @@ All routes require `X-Admin-Token: <PRISM_ADMIN_TOKEN>` (default
 | Route | Purpose |
 |---|---|
 | `GET /admin/usage?key=&from=&to=` | Requests/tokens/cost/cache-hits for one key (or all, if `key` omitted) over a date range; defaults to the current calendar month |
-| `GET /admin/logs?key=&limit=` | Recent request log rows, newest first |
+| `GET /admin/usage/daily?days=&key=` | Daily requests/cost/cache-hits time series for the trailing `days` (default 30, max 90), one key or all |
+| `GET /admin/logs?key=&limit=` | Recent request log rows, newest first (includes `upstream_ms`) |
 | `GET /admin/cache/stats` | Overall and per-key cache hit/miss counts and hit rate |
-| `GET /console` | Static ops console (usage, logs, cache stats) |
+| `GET /admin/models` | Valid `model` values for `model_allowlist` (aliases + provider models + `auto`) |
+| `GET /admin/keys` | List all tenants, with this month's request count and cost joined in |
+| `POST /admin/keys` | Create a tenant; body is `{"team": "...", ...optional mutable fields}` — server generates `virtual_key` |
+| `PATCH /admin/keys/{key}` | Update mutable tenant fields (`monthly_budget_usd`, `rpm_limit`, `model_allowlist`, `cache_enabled`, `cache_similarity_threshold`, `status`) |
+| `DELETE /admin/keys/{key}` | Soft-disable: sets `status='disabled'` (no row deletion) |
+| `GET /console` | React ops console (see [Console](#console) below) |
 | `GET /health` | Postgres + Redis connectivity check |
+
+Tenants are **Postgres-resident**, not file-resident: `data/seed_keys.json`
+only bootstraps rows that don't already exist (insert-only, `ON CONFLICT DO
+NOTHING`-style) on gateway startup. All edits — budget changes, allowlist
+changes, disabling a key — happen against the `tenants` table via the admin
+API or console, and take effect on the next request with no gateway restart,
+because auth reads the DB per request rather than an in-memory snapshot.
+
+#### Managing keys
+
+```bash
+# Create a key
+curl -s -X POST http://localhost:8080/admin/keys \
+  -H "X-Admin-Token: prism-admin-demo" -H "Content-Type: application/json" \
+  -d '{"team":"newteam","monthly_budget_usd":25,"rpm_limit":30,"model_allowlist":["fast"]}'
+# -> {"virtual_key":"prism-sk-newteam-<random>", "status":"active", ...}
+
+# Disable a key (soft-disable; data-plane calls with it now 401)
+curl -s -X PATCH http://localhost:8080/admin/keys/prism-sk-newteam-<random> \
+  -H "X-Admin-Token: prism-admin-demo" -H "Content-Type: application/json" \
+  -d '{"status":"disabled"}'
+```
+
+## Console
+
+The ops console (`GET /console`) is a React/Vite/TypeScript/Tailwind app
+living in `ui/`, built into `prism/console/dist` — that build output is
+**committed** so the gateway can serve it as static files with no build step
+at deploy time. It logs in with the admin token (stored client-side, sent as
+`X-Admin-Token`) and has four pages: Overview (stat cards + 30-day usage
+chart), Keys (list/create/edit/disable), Logs (filterable, expandable rows),
+and Cache (hit/miss stats overall and per key).
+
+For frontend development:
+
+```bash
+cd ui && npm run dev
+```
+
+The dev server proxies `/admin` and `/health` to `http://localhost:8081`, so
+run the gateway on port 8081 alongside it. **Run `npm run build` before
+committing any change under `ui/`** — CI fails the `console` job if
+`prism/console/dist` doesn't match a fresh build (`git diff --exit-code
+prism/console/dist`).
 
 ## Design decisions
 
@@ -338,7 +457,7 @@ the gateway itself is restarted (see [Known limitations](#known-limitations)).
 ## Testing & verification
 
 ```bash
-.venv/bin/pytest -q                                  # 53 tests, unit + integration
+.venv/bin/pytest -q                                  # 67 tests, unit + integration
 .venv/bin/python -m prism.eval_routing                # routing accuracy vs data/routing_eval.jsonl
 .venv/bin/python scripts/smoke_test.py --url http://localhost:8080 --key prism-sk-search-1a2b3c
 .venv/bin/python scripts/load_test.py --url http://localhost:8080 --key prism-sk-free-7g8h9i \
@@ -364,8 +483,6 @@ latency) are in **[`docs/verification-report.md`](docs/verification-report.md)**
   `requests_per_minute` gates admission today.
 - **Demo-grade admin token.** `PRISM_ADMIN_TOKEN` is a single static shared
   secret, not per-admin auth.
-- **Console is intentionally unpolished** — tables and numbers, no UI
-  investment; per the problem statement, UI polish isn't graded.
 - **Redis spend counters aren't rebuilt on a bare Redis restart.**
   `Admission.rebuild` only runs at gateway startup. If Redis restarts (or is
   flushed) while the gateway process keeps running, its per-tenant spend
@@ -388,10 +505,18 @@ This submission:
 
 - `prism/` — the gateway (`main.py`, `admission.py`, `cache.py`, `config.py`,
   `db.py`, `embeddings.py`, `errors.py`, `eval_routing.py`, `metering.py`,
-  `providers.py`, `routing.py`, `streaming.py`, `admin.py` + `console/`).
-- `tests/` — 53 pytest tests across config, metering, db, admission,
-  providers, gateway, streaming, cache, routing, admin.
-- `docker-compose.yml` — Postgres (pgvector) + Redis.
+  `providers.py`, `routing.py`, `streaming.py`, `admin.py` + `console/dist`,
+  the committed console build).
+- `ui/` — React/Vite/TS/Tailwind source for the console (see
+  [Console](#console)); builds into `prism/console/dist`.
+- `tests/` — 67 pytest tests across config, metering, db, admission,
+  providers, gateway, streaming, cache, routing, admin, admin keys, tenants.
+- `Dockerfile` / `.dockerignore` — one image for the gateway and the mock
+  providers, with the embedding model baked in.
+- `docker-compose.yml` — the full stack: gateway, Postgres (pgvector), Redis,
+  and two mock providers.
 - `docs/verification-report.md` — live verification run (this branch).
+- `.github/workflows/ci.yml` — pytest (backend) + console build staleness
+  check (frontend) on every push/PR.
 - `docs/superpowers/` — internal spec/plan working notes from the build
   process, kept for traceability.
