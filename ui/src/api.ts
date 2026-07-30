@@ -30,7 +30,8 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       "X-Admin-Token": token.get(),
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      // only for JSON bodies — FormData/Blob need the browser's own boundary header
+      ...(typeof init?.body === "string" ? { "Content-Type": "application/json" } : {}),
       ...init?.headers,
     },
   });
